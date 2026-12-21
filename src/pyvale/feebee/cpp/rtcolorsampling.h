@@ -7,7 +7,8 @@
 #ifndef RTCOLORSAMPLING_H
 #define RTCOLORSAMPLING_H
 // STD header files
-#include <vector>
+#include <algorithm>
+#include <cmath>
 
 // ray tracer header files
 #include "rteigentypes.h"
@@ -30,131 +31,7 @@ enum class TextureSampler{
 };
 
 // ================================================================================
-// Getters for color/texture values, etc.
-// ================================================================================
-
-// Getter for (R,G,B) values for the intersected surface element if it uses solid colour
-/**
- * @brief Retrieves the (solid) colour values for the given mesh element.
- * 
- * Handles appropriate indexing into flat array etc. and conversion to the Eigen format.
- * 
- * @param[in] min_row_idx (Eigen::Index) The index of the row with the smallest t_value, which corresponds to the element index in the BVH Node.
- * @param[in] face_color (std::vector<double>&) Vector storing the face colour values as (r0,g0,b0, r1,g1,b1, ...) for all mesh elements in a BVH node.
- *      The expectation is that there will be a single (r,g,b) triplet per mesh element.
- * 
- * @return (EiVector3d) 3D row-major vector storing the retrieved values as (r,g,b) for the intersected face.
- */
-inline EiVector3d get_face_color(Eigen::Index min_row_idx,
-    const std::vector<double>& face_color) {
-    double c1 = face_color[min_row_idx * NODE_COORDINATES];
-    double c2 = face_color[min_row_idx * NODE_COORDINATES + 1];
-    double c3 = face_color[min_row_idx * NODE_COORDINATES + 2];
-    EiVector3d face_color_vec;
-    face_color_vec << c1, c2, c3;
-    return face_color_vec;
-}
-
-/**
- * @brief Retrieves the (u, v) texture coordinates for the intersected surface elements.
- * 
- * Handles appropriate indexing into flat array and fetching data for all nodes comprising the element.
- * 
- * Written using pointers so it could be re-used for all elements, while being able to use arrays rather than vectors
- * for the output.
- * 
- * @param[in] min_row_idx (Eigen::Index) The index of the row with the smallest t_value, which corresponds to the element index in the BVH Node.
- * @param[in] face_uvs (std::vector<double>&) Vector storing the UV's as (u,v, u,v, u,v,...) for a BVH Node.
- *      Note that we have one (u,v) pair per element NODE, so e.g., QUAD4 => 4 nodes => 4 pairs. A BVH Node could store
- *      3 QUAD4's, so this array would have [all pairs for quad1, all pairs for quad2, all pairs for quad3].
- * @param[in] element_node_count (const int) Number of nodes per a single mesh element.
- * @param[in, out] out_element_uvs (double*) Pointer to the output array that will store the UVs for a single mesh element.
- *      The array size is expected to be element_node_count * UV_COORDINATES = element_node_count * 2.
- */
-inline void get_face_uvs(Eigen::Index min_row_idx,
-    const std::vector<double>& face_uvs,
-    const int element_node_count,
-    double* out_element_uvs) { // Pointer, so we can pass an array depending on element node count without creating separate functions for every case
-    // Get uv values of the intersected face
-    int base_idx = min_row_idx * UV_COORDINATES * element_node_count;
-    std::array<double, UV_COORDINATES> element_node_uvs;
-
-    // Find (u,v) for each node in the mesh element and write it in the passed output array
-    for (int i = 0; i < element_node_count; i++){
-        out_element_uvs[0 + i * UV_COORDINATES] = face_uvs[base_idx + i * UV_COORDINATES]; // Element node u
-        out_element_uvs[1 + i * UV_COORDINATES] = face_uvs[base_idx + i * UV_COORDINATES + 1]; // Element node v
-        //std::cerr << "\t " << i << " : " << out_element_uvs[0 + i * 2] << " (access idx: " << base_idx + i * UV_COORDINATES + 0 << "), " << out_element_uvs[1 + i * 2] << std::endl;
-    }
-}
-
-/**
- * @brief Retrieves the nodal data for the intersected surface elements and writes it to the output array of doubles.
- * 
- * Nodal data intended: node normals and nodal coordinates.
- * 
- * Handles appropriate indexing into flat array and fetching data for all nodes comprising the element.
- * 
- * Written using pointers so it could be re-used for all elements, while being able to use arrays rather than vectors
- * for the output.
- * 
- * @param[in] element_idx (Eigen::Index) Element index in the BVH Node.
- * @param[in] node_data (std::vector<double>&) Nodal data stored as [xyz, xyz, xyz...]
- * @param[in] element_node_count (const int) Number of nodes per a single mesh element.
- * @param[in, out] out_element_array(double*) Pointer to the output array that will store the nodal data for a single mesh element.
- *      The array size is expected to be element_node_count * NODE_COORDINATES = element_node_count * 3.
- */
-// Getter for node normals and node coordinates
-inline void get_face_data_array(Eigen::Index element_idx,
-    const std::vector<double>& node_data, 
-    const int element_node_count,
-    double* out_element_array) {
-
-    const int base_idx = element_idx * NODE_COORDINATES * element_node_count;
-
-    // Find the normal/coords (x,y,z) for each node in the intersected mesh element and write it in the passed output array
-    for (int node_idx = 0; node_idx < element_node_count; node_idx++){
-        out_element_array[0 + node_idx * NODE_COORDINATES] = node_data[base_idx + node_idx * NODE_COORDINATES]; // x
-        out_element_array[1 + node_idx * NODE_COORDINATES] = node_data[base_idx + node_idx * NODE_COORDINATES + 1]; // y
-        out_element_array[2 + node_idx * NODE_COORDINATES] = node_data[base_idx + node_idx * NODE_COORDINATES + 2]; // z
-    }
-}
-
-/**
- * @brief Retrieves the nodal data for the intersected surface elements and writes it to the output array of EiVector3d's.
- * 
- * Nodal data intended: node normals and nodal coordinates.
- * 
- * Handles appropriate indexing into flat array and fetching data for all nodes comprising the element.
- * 
- * Written using pointers so it could be re-used for all elements, while being able to use arrays rather than vectors
- * for the output.
- * EiVector3d output is specifically for Eigen-based calculations, like Jacobians, so we need not to convert the data unnecessarily.
- * 
- * @param[in] element_idx (Eigen::Index) Element index in the BVH Node.
- * @param[in] node_data (std::vector<double>&) Nodal data stored as [xyz, xyz, xyz...]
- * @param[in] element_node_count (const int) Number of nodes per a single mesh element.
- * @param[in, out] out_element_vectors(EiVector3d*) Pointer to the output array that will store the nodal data for a single mesh element.
- *      The array size is expected to be element_node_count (one EiVector3d stores the (xyz) triplet, so no multipliers needed).
- */
-inline void get_face_data_vector(Eigen::Index element_idx,
-    const std::vector<double>& node_data,
-    const int element_node_count,
-    EiVector3d* out_element_vectors) {
-
-    const int base_idx = element_idx * NODE_COORDINATES * element_node_count;
-    // Find the normal/coords (x,y,z) for each node in the mesh element and write it in the passed output array
-    for (int node_idx = 0; node_idx < element_node_count; node_idx++){
-        EiVector3d node_vector(0, 0, 0);
-        node_vector(0) = node_data[base_idx + node_idx * NODE_COORDINATES]; // X-component
-        node_vector(1) = node_data[base_idx + node_idx * NODE_COORDINATES + 1]; // Y-component
-        node_vector(2) = node_data[base_idx + node_idx * NODE_COORDINATES + 2]; // Z-component
-        out_element_vectors[node_idx] = node_vector;
-    }
-}
-
-
-// ================================================================================
- // Texture sampler
+// Texture sampler
 // ================================================================================
 
 namespace texsampler{

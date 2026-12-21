@@ -427,32 +427,10 @@ static inline EiVector3d evaluate_surface(
     const double eta,
     const std::array<EiVector3d, element_node_count>& nodes)
 {
-    static constexpr int NODES_PER_ELEMENT = static_cast<int>(element_node_count);
-
-    std::array<double, NODES_PER_ELEMENT> N;
-
-    if constexpr (element_node_count == ElementNodeCount::QUAD8) {
-        N = shapefuncs::compute_shape_quad8(xi, eta);
-    }
-    else if constexpr (element_node_count == ElementNodeCount::QUAD9) {
-        N = shapefuncs::compute_shape_quad9(xi, eta);
-    }
-    else if constexpr (element_node_count == ElementNodeCount::TRI6) {
-        N = shapefuncs::compute_shape_tri6(xi, eta);
-    }
-    else {
-        static_assert(
-            element_node_count == ElementNodeCount::QUAD8 ||
-            element_node_count == ElementNodeCount::QUAD9 ||
-            element_node_count == ElementNodeCount::TRI6,
-            "Unsupported ElementNodeCount. Supported values are "
-            "QUAD8, QUAD9, and TRI6."
-        );
-    }
-
+    const auto weights = shapefuncs::compute_shape<element_node_count>(xi, eta);
     EiVector3d S = EiVector3d::Zero();
-    for (std::size_t i = 0; i < NODES_PER_ELEMENT; ++i) {
-        S += N[i] * nodes[i];
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        S += weights[i] * nodes[i];
     }
 
     return S;
@@ -832,35 +810,10 @@ double intersect_newton_solver(const Ray& ray,
     Eigen::Vector2d& xi_eta_out,
     int* iterations_out) {
 
-    Eigen::Matrix<double, 3, 2> (*get_face_Jacobian_ptr)(double, double, 
-            const std::array<EiVector3d, element_node_count>&);
-    bool (*boundary_check)(Eigen::Vector2d);
-    void (*boundary_limit_ptr)(Eigen::Vector2d&);
-    if constexpr (element_node_count == ElementNodeCount::QUAD8) {
-        get_face_Jacobian_ptr = shapefuncs::get_face_Jacobian_quad8;
-        boundary_check = boundary_check_quad;
-        boundary_limit_ptr = boundary_limit_quad;
-    }
-    else if constexpr (element_node_count == ElementNodeCount::QUAD9) {
-        get_face_Jacobian_ptr = shapefuncs::get_face_Jacobian_quad9;
-        boundary_check = boundary_check_quad;
-        boundary_limit_ptr = boundary_limit_quad;
-    }
-    else if constexpr (element_node_count == ElementNodeCount::TRI6) {
-        get_face_Jacobian_ptr = shapefuncs::get_face_Jacobian_tri6;
-        boundary_check = boundary_check_tri;
-        boundary_limit_ptr = boundary_limit_tri;
-    }
-    else {
-        static_assert(
-            element_node_count == ElementNodeCount::QUAD8 ||
-            element_node_count == ElementNodeCount::QUAD9 ||
-            element_node_count == ElementNodeCount::TRI6,
-            "Unsupported ElementNodeCount. Supported values are "
-            "QUAD8, QUAD9, and TRI6."
-        );
-    }
-    
+    constexpr bool is_tri = element_node_count == TRI6;
+    constexpr auto boundary_check = is_tri ? boundary_check_tri : boundary_check_quad;
+    constexpr auto boundary_limit = is_tri ? boundary_limit_tri : boundary_limit_quad;
+
     const double diagonal = find_element_diagonal(&nodes[0], element_node_count);
     double res_tol_local = eps_res_rel * diagonal;
     if (res_tol_local < eps_res_abs) res_tol_local = eps_res_abs;
@@ -879,21 +832,12 @@ double intersect_newton_solver(const Ray& ray,
     double t = guess.t;
     int iter_used = 0;
 
-    // Uncomment this and comment out Newton solver if just initial guesses are required
-    // converged = true;
-    // min_t = t;
-    // Eigen::Matrix<double, 3, 2> J = get_face_Jacobian_ptr(gh.x(), gh.y(), nodes);
-    // EiVector3d normal =
-    //     (J.col(0).cross(J.col(1))).transpose();
-    // surface_normals_out = normal;
-    // xi_eta_out = gh;
-    
     for (int iter = 0; iter < iter_max; ++iter) {
 
         EiVector3d P =
             evaluate_surface<element_node_count>(gh.x(),gh.y(), nodes);
 
-        Eigen::Matrix<double, 3, 2> J = get_face_Jacobian_ptr(gh.x(), gh.y(), nodes);
+        const auto J = shapefuncs::get_face_jacobian(gh.x(), gh.y(), nodes);
 
         EiVector3d residual = ray.origin + t * ray.direction - P;
 
@@ -929,7 +873,7 @@ double intersect_newton_solver(const Ray& ray,
         gh.x() += delta.y();
         gh.y() += delta.z();
 
-        boundary_limit_ptr(gh);
+        boundary_limit(gh);
 
         iter_used = iter + 1;
 
@@ -965,8 +909,7 @@ IntersectionOutput intersect_bvh_quad9(const Ray& ray,
     Eigen::ArrayXXd eta_values(bvh_node_quad_count, 1);
 
     for (unsigned int element_idx = 0; element_idx < bvh_node_quad_count; ++element_idx) {
-        std::array<EiVector3d, ElementNodeCount::QUAD9> quad9_node_coords; // Single QUAD9 as an array of its constituent nodal coordinates in the EiVector3d format for Jacobian calculations
-        get_face_data_vector(element_idx, node_coords, ElementNodeCount::QUAD9, &quad9_node_coords[0]);
+        const auto quad9_node_coords = load_element_nodes<QUAD9>(node_coords, element_idx);
         EiVector3d n_tmp;
         Eigen::Vector2d xe_tmp;
         const double t = intersect_newton_solver<ElementNodeCount::QUAD9>(ray, basis, quad9_node_coords, n_tmp, xe_tmp, nullptr);
@@ -1026,9 +969,7 @@ IntersectionOutput intersect_bvh_quad8(const Ray& ray,
     Eigen::ArrayXXd eta_values(bvh_node_quad_count, 1);
 
     for (unsigned int element_idx = 0; element_idx < bvh_node_quad_count; ++element_idx) {
-        std::array<EiVector3d, ElementNodeCount::QUAD8> quad8_node_coords; // Single QUAD8 as an array of its constituent nodal coordinates in the EiVector3d format for Jacobian calculations
-        get_face_data_vector(element_idx, node_coords, ElementNodeCount::QUAD8, &quad8_node_coords[0]);
-
+        const auto quad8_node_coords = load_element_nodes<QUAD8>(node_coords, element_idx);
         EiVector3d n_tmp;
         Eigen::Vector2d xe_tmp;
         const double t = intersect_newton_solver<ElementNodeCount::QUAD8>(ray, basis, quad8_node_coords, n_tmp, xe_tmp, nullptr);
@@ -1087,9 +1028,7 @@ IntersectionOutput intersect_bvh_tri6(const Ray& ray,
     Eigen::ArrayXXd barycentric_v(bvh_node_triangle_count, 1);
 
     for (int triangle_idx = 0; triangle_idx < bvh_node_triangle_count; triangle_idx++) {
-        std::array<EiVector3d, ElementNodeCount::TRI6> tri6_node_coords; // Single TRI6 as an array of its constituent nodal coordinates in the EiVector3d format for Jacobian calculations
-        get_face_data_vector(triangle_idx, node_coords, ElementNodeCount::TRI6, &tri6_node_coords[0]);
-
+        const auto tri6_node_coords = load_element_nodes<TRI6>(node_coords, triangle_idx);
         EiVector3d n_tmp;
         Eigen::Vector2d uv_tmp;
         const double t = intersect_newton_solver<ElementNodeCount::TRI6>(ray, basis, tri6_node_coords, n_tmp, uv_tmp, nullptr);

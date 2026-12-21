@@ -686,171 +686,31 @@ inline void set_BLAS_material(BLAS &mesh_bvh,
     }
 }
 
-// Unfortunately, these switches have to be this long if we want compile-time resolution of what happens inside these functions
-inline void set_BLAS_intersection_texture(BLAS &mesh_bvh,
-    const enum ElementNodeCount nodes_per_element,
-    const enum ShadingType shading_type){
-    // Assigns appropriate texture interpolation function pointer
-    switch(nodes_per_element){
-        case TRI3:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri3<ShadingType::FLAT, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::BLENDED: // For TRI3 blended and angle-averaged blended are the same thing, so it does not matter what gets picked here
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri3<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case TRI6:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri6<ShadingType::FLAT, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri6<ShadingType::BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri6<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case QUAD4:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad4<ShadingType::FLAT, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad4<ShadingType::BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad4<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case QUAD8: 
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad8<ShadingType::FLAT, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad8<ShadingType::BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad8<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case QUAD9:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad9<ShadingType::FLAT, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad9<ShadingType::BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad9<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::TEXTURE>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        default: throw std::invalid_argument("Unsupported element type.");
+/**
+ * @brief Selects the hit-record writer for a mesh when building its BLAS.
+ *
+ * The selected function specialises interpolation for the element, surface and
+ * shading mode so that individual hits need no further mode checks.
+ *
+ * @tparam Nodes Number of nodes per element.
+ * @tparam Surface Surface representation (per-face colour or nodal UVs).
+ * @param[in] shading Shading mode requested for the render.
+ * @return Pointer to the corresponding overwrite_intersection() specialisation.
+ * @throws std::invalid_argument If the shading mode is unsupported.
+ */
+template<ElementNodeCount Nodes, SurfaceType Surface>
+static auto select_hit_writer(ShadingType shading) {
+    switch (shading) {
+        case ShadingType::FLAT:
+            return &overwrite_intersection<Nodes, ShadingType::FLAT, Surface>;
+        case ShadingType::BLENDED:
+            return &overwrite_intersection<Nodes, ShadingType::BLENDED, Surface>;
+        case ShadingType::ANGLE_AVG_BLENDED:
+            return &overwrite_intersection<Nodes, ShadingType::ANGLE_AVG_BLENDED, Surface>;
+        default:
+            throw std::invalid_argument("Unsupported shading type.");
     }
 }
-
-inline void set_BLAS_intersection_color(BLAS &mesh_bvh,
-    const enum ElementNodeCount nodes_per_element,
-    const enum ShadingType shading_type){
-    // Assigns appropriate color interpolation function pointer
-    switch(nodes_per_element){
-        case TRI3:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri3<ShadingType::FLAT, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::BLENDED: // For TRI3 blended and angle-averaged blended are the same thing, so it does not matter what gets picked here
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri3<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case TRI6:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri6<ShadingType::FLAT, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri6<ShadingType::BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_tri6<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case QUAD4:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad4<ShadingType::FLAT, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad4<ShadingType::BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad4<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case QUAD8: 
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad8<ShadingType::FLAT, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad8<ShadingType::BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad8<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        case QUAD9:
-            switch(shading_type){
-                case ShadingType::FLAT:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad9<ShadingType::FLAT, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad9<ShadingType::BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                case ShadingType::ANGLE_AVG_BLENDED:
-                    mesh_bvh.overwrite_intersection_function_ptr = &overwrite_intersection_quad9<ShadingType::ANGLE_AVG_BLENDED, SurfaceType::SOLID_COLOR>;
-                    break;
-                default: throw std::invalid_argument("Unsupported shading type.");
-            }
-            break;
-            
-        default: throw std::invalid_argument("Unsupported element type.");
-    }
-}
-
 
  // Helper/debug functions
  /*
@@ -913,8 +773,7 @@ TLAS build_acceleration_structures(const FeebeeScene& scene, int shading_type,
     std::vector<BLAS> scene_blases; // Store mesh_bvhs - this will be used for TLAS
     scene_blases.reserve(scene_mesh_count);
 
-    // Get shading type
-    ShadingType shading_type_enum = static_cast<ShadingType>(shading_type);
+    const auto shading = static_cast<ShadingType>(shading_type);
 
     // Iterate over MESHES to build BLASes - BVHs for respective meshes
     for (size_t mesh_idx = 0; mesh_idx < scene_mesh_count; ++mesh_idx) {
@@ -943,37 +802,25 @@ TLAS build_acceleration_structures(const FeebeeScene& scene, int shading_type,
         // Pointer to access data for copying into BVH nodes
         const double* mesh_node_coords_ptr = mesh.coordinates.data;
 
-        // Create BLAS (BVH) for this mesh
-        //std::cout << "Generating BLAS for mesh " << mesh_idx << std::endl;
-        scene_blases.emplace_back(); // Generate directly inside the vector to avoid copying data
-        BLAS& mesh_bvh = scene_blases[mesh_idx]; // Get a reference to the BVH of the current mesh to pass it to the builder functions
+        BLAS& mesh_bvh = scene_blases.emplace_back();
+        const auto prepare_mesh = [&]<ElementNodeCount Nodes>(auto intersect) {
+            process_element_data<Nodes>(mesh_element_count, mesh_node_coords_ptr,
+                mesh_element_centroids, mesh_element_aabbs, mesh_aabb, timestep);
+            mesh_bvh.intersection_function_ptr = intersect;
+            mesh_bvh.overwrite_intersection_function_ptr = mesh.surface_type == FEEBEE_TEXTURE
+                ? select_hit_writer<Nodes, SurfaceType::TEXTURE>(shading)
+                : select_hit_writer<Nodes, SurfaceType::SOLID_COLOR>(shading);
+        };
 
-        // Iterate over ELEMENTS in this mesh (types specified in enum in rtelemconstants.h) 
-        // And assign appropriate intersection function pointers based on the element type here, so we do not need to run these checks in intersection hot loops
-        switch(nodes_per_element){
-            case TRI3:
-                process_element_data<TRI3>(mesh_element_count, mesh_node_coords_ptr, mesh_element_centroids, mesh_element_aabbs, mesh_aabb, timestep);
-                mesh_bvh.intersection_function_ptr = &intersect_bvh_tri3;
-                break;
-            case TRI6:
-                process_element_data<TRI6>(mesh_element_count, mesh_node_coords_ptr, mesh_element_centroids, mesh_element_aabbs, mesh_aabb, timestep);
-                mesh_bvh.intersection_function_ptr = &intersect_bvh_tri6;
-                break;
-            case QUAD4:
-                process_element_data<QUAD4>(mesh_element_count, mesh_node_coords_ptr, mesh_element_centroids, mesh_element_aabbs, mesh_aabb, timestep);
-                mesh_bvh.intersection_function_ptr = &intersect_bvh_quad4;
-                break;
-            case QUAD8:
-                process_element_data<QUAD8>(mesh_element_count, mesh_node_coords_ptr, mesh_element_centroids, mesh_element_aabbs, mesh_aabb, timestep);
-                mesh_bvh.intersection_function_ptr = &intersect_bvh_quad8;
-                break;
-            case QUAD9:
-                process_element_data<QUAD9>(mesh_element_count, mesh_node_coords_ptr, mesh_element_centroids, mesh_element_aabbs, mesh_aabb, timestep);
-                mesh_bvh.intersection_function_ptr = &intersect_bvh_quad9;
-                break;
-            default: throw std::invalid_argument("Unsupported element type."); // Shouldn't ever get triggered since we check element type on the Python side as well
+        switch (nodes_per_element) {
+            case TRI3:  prepare_mesh.operator()<TRI3>(intersect_bvh_tri3);   break;
+            case TRI6:  prepare_mesh.operator()<TRI6>(intersect_bvh_tri6);   break;
+            case QUAD4: prepare_mesh.operator()<QUAD4>(intersect_bvh_quad4); break;
+            case QUAD8: prepare_mesh.operator()<QUAD8>(intersect_bvh_quad8); break;
+            case QUAD9: prepare_mesh.operator()<QUAD9>(intersect_bvh_quad9); break;
+            default: throw std::invalid_argument("Unsupported element type.");
         }
-     
+
         // Find centroid of the entire mesh
         scene_blas_centroids.emplace_back();
         std::array<double, NODE_COORDINATES>& mesh_centroid = scene_blas_centroids[mesh_idx];
@@ -1001,12 +848,10 @@ TLAS build_acceleration_structures(const FeebeeScene& scene, int shading_type,
             copy_data_to_BLAS_node_tex(mesh_bvh, mesh_element_indices, node_minimum_element_index,
                                       mesh_node_coords_ptr, mesh.normals.data, mesh.uvs.data,
                                       mesh_material, timestep);
-            set_BLAS_intersection_texture(mesh_bvh, nodes_per_element, shading_type_enum);
         } else { // Solid surface fill
             copy_data_to_BLAS_node_color(mesh_bvh, mesh_element_indices, node_minimum_element_index,
                                         mesh_node_coords_ptr, mesh.normals.data, mesh.colors.data,
                                         mesh_material, timestep);
-            set_BLAS_intersection_color(mesh_bvh, nodes_per_element, shading_type_enum);
         }
 
     } //MESHES

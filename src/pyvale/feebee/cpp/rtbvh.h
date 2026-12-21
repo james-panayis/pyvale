@@ -713,34 +713,6 @@ inline void set_BLAS_material(BLAS &mesh_bvh,
     const double mesh_ri,
     const enum ObjectType mesh_object_type);
 
-/**
- * @brief Selects the intersection overwrite function for textured meshes.
- *
- * Assigns a function pointer for writing intersection data (UVs, normals, etc.)
- * into the HitRecord based on element type and shading mode.
- *
- * @param[in,out] mesh_bvh (BLAS&) BLAS to configure
- * @param[in] nodes_per_element (ElementNodeCount) Element type for this mesh
- * @param[in] shading_type (ShadingType) Shading mode (flat, blended, etc.)
- */
-inline void set_BLAS_intersection_texture(BLAS &mesh_bvh,
-    const enum ElementNodeCount nodes_per_element,
-    const enum ShadingType shading_type);
-
-/**
- * @brief Selects the intersection overwrite function for solid-colored meshes.
- *
- * Assigns a function pointer for writing intersection data (colors, normals, etc.)
- * into the HitRecord based on element type and shading mode.
- *
- * @param[in,out] mesh_bvh (BLAS&) BLAS to configure
- * @param[in] nodes_per_element (ElementNodeCount) Element type for this mesh
- * @param[in] shading_type (ShadingType) Shading mode (flat, blended, etc.)
- */
-inline void set_BLAS_intersection_color(BLAS &mesh_bvh,
-    const enum ElementNodeCount nodes_per_element,
-    const enum ShadingType shading_type);
-
 // ================================================================================
 // High-level builder
 // ================================================================================

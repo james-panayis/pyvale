@@ -43,459 +43,92 @@ struct IntersectionOutput {
 };
 
 // ================================================================================
-// Overwrite intersection output - QUAD4
+// Element coordinates and hit interpolation
 // ================================================================================
-// Heavily templated with constexpr to create compile-time variants of these functions depending on the shading and surface types,
-// without introducing overhead or 20 different functions that each would need to be updated manually if something changed
 
 /**
- * @brief Writes QUAD4 intersection data into a hit record.
+ * @brief Loads one element's world-space node coordinates from a BLAS leaf.
  *
- * Uses the stored interpolation coordinates to:
- *  - Compute shape-function weights for QUAD4,
- *  - Interpolate texture UVs or per-face color depending on surface type,
- *  - Compute shading normals based on shading mode (flat, blended, angle-averaged).
- *
- * @tparam Surface (SurfaceType) Surface representation (texture or solid color)
- * @tparam Mode (ShadingType) Shading mode (flat, blended, angle-averaged blended)
- *
- * @param[in,out] intersection_record (HitRecord&) Hit record to update
- * @param[in] Node (const BLAS_Node&) BLAS node containing nodal data for the element
- * @param[in] texture (const Texture&) Texture descriptor, used if Surface=TEXTURE
- * @param[in] min_row_idx (Eigen::Index) Index of the element within the BLAS node
+ * @tparam Nodes Number of nodes per element.
+ * @param[in] coordinates Packed coordinates in [element, node, xyz] order.
+ * @param[in] element_idx Zero-based element index within the leaf, not the mesh.
+ * @return A fixed-size array of XYZ row vectors in element connectivity order.
  */
-template <ShadingType Mode, SurfaceType Surface>
-void overwrite_intersection_quad4(HitRecord& intersection_record,
-    const BLAS_Node& Node,
-    const Texture& texture,
-    Eigen::Index min_row_idx) 
+template<ElementNodeCount Nodes>
+std::array<EiVector3d, Nodes> load_element_nodes(
+    const std::vector<double>& coordinates, Eigen::Index element_idx)
 {
-    // Interpolation coordinates from the ray-quad intersection; xi,eta in [-1,1]
-    const double xi = intersection_record.elem_interp_coords(0);
-    const double eta = intersection_record.elem_interp_coords(1);
-    // Weights for bilinear interpolation
-    const std::array<double, ElementNodeCount::QUAD4> shape_weights = shapefuncs::compute_shape_quad4(xi, eta);
-    
-    // Get node normals if the shading type calls for them
-    std::array<double, ElementNodeCount::QUAD4 * NODE_COORDINATES> node_normals;
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        get_face_data_array(min_row_idx, Node.node_normals, ElementNodeCount::QUAD4, &node_normals[0]);  // node_normals are shaped (nodes_per_element, 3)
+    std::array<EiVector3d, Nodes> nodes;
+    const double* xyz = coordinates.data() + element_idx * Nodes * NODE_COORDINATES;
+    for (auto& node : nodes) {
+        node = Eigen::Map<const EiVector3d>(xyz);
+        xyz += NODE_COORDINATES;
     }
-    EiArray3d shading_normal(0.0, 0.0, 0.0);
-
-    // Write texture or color depending on the surface type
-    if constexpr (Surface == SurfaceType::TEXTURE){
-         // Find (u,v) coordinates for each node of the intersected element
-        std::array<double, ElementNodeCount::QUAD4 * UV_COORDINATES> element_uvs; // Flat array so we can pass a pointer to get_face_uvs. Texture (u,v) for each node of the intersected mesh element
-        get_face_uvs(min_row_idx, Node.face_color, ElementNodeCount::QUAD4, &element_uvs[0]); // element_uvs are shaped (nodes_per_element, 2) - one (u,v) pair for every element node
-        EiArray2d uvs(0.0, 0.0);
-        // Interpolate final (u,v) coordinates of this face
-        for (int i = 0; i < ElementNodeCount::QUAD4; ++i) {
-            EiArray2d node_uv;
-            node_uv << element_uvs[UV_COORDINATES * i], element_uvs[UV_COORDINATES * i + 1];
-            uvs += shape_weights[i] * node_uv;
-            // The compiler evaluates this at compile-time and removes the check
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weights[i] * node_normal;
-            }
-        }
-        // These uvs can be sent to sample the texture and the output returned to return_ray_color, regardless  of the element type down the line
-        intersection_record.face_color = texsampler::sample_texture(texture, uvs);
-    }
-    else if constexpr (Surface == SurfaceType::SOLID_COLOR){
-        const EiVector3d color_data = get_face_color(min_row_idx, Node.face_color); 
-        EiVector3d interpolated_color(0.0, 0.0, 0.0);
-        // Interpolate face colour using shape functions
-        for (int i = 0; i < ElementNodeCount::QUAD4; ++i) {
-            interpolated_color += shape_weights[i] * color_data;
-            // The compiler evaluates this at compile-time and removes the check
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weights[i] * node_normal;
-            }
-        }
-        intersection_record.face_color = interpolated_color;
-    }
-    // Save shading normal depending on the chosen type
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        intersection_record.normal_shading = shading_normal; // Save the shading normal from angle-averaged node normals found in the for loop above
-
-    } else if constexpr (Mode == ShadingType::BLENDED) {
-        // Blended for anything that is not TRI3 = shading normal is from Jacobians
-        std::array<EiVector3d, ElementNodeCount::QUAD4> node_coords;
-        get_face_data_vector(min_row_idx, Node.node_coords, ElementNodeCount::QUAD4, &node_coords[0]);
-        Eigen::Matrix<double, 3, 2> jacobian = shapefuncs::get_face_Jacobian_quad4(xi, eta, node_coords);
-        intersection_record.normal_shading = (jacobian.col(0).cross(jacobian.col(1))).transpose();
-
-    } else if constexpr (Mode == ShadingType::FLAT) {
-        // Use geometric normal as the shading normal
-        intersection_record.normal_shading = intersection_record.normal_surface;
-    }
+    return nodes;
 }
 
-// ================================================================================
-// Overwrite intersection output - QUAD8
-// ================================================================================
-
 /**
- * @brief Writes QUAD8 intersection data into a hit record.
+ * @brief Updates the face colour and shading normal at the closest hit in a BLAS leaf.
  *
- * Maps the stored (u,v) interpolation coordinates from [0,1] to the FEM
- * parametric domain [-1,1], evaluates QUAD8 shape functions, and then:
- *  - Interpolates UVs or solid colors based on surface type,
- *  - Computes shading normals using either nodal normals or Jacobians
- *    depending on the shading mode.
+ * TRI3 hits already contain barycentric weights in node order. Other elements
+ * evaluate their shape functions at the first two stored parent coordinates.
+ * The same weights interpolate nodal UVs and, when requested, nodal normals.
+ * Solid colours are stored once per face and need no interpolation.
  *
- * @tparam Surface (SurfaceType) Surface representation (texture or solid color)
- * @tparam Mode (ShadingType) Shading mode (flat, blended, angle-averaged blended)
- *
- * @param[in,out] intersection_record (HitRecord&) Hit record to update
- * @param[in] Node (const BLAS_Node&) BLAS node containing nodal data for the element
- * @param[in] texture (const Texture&) Texture descriptor, used if Surface=TEXTURE
- * @param[in] min_row_idx (Eigen::Index) Index of the element within the BLAS node
+ * @tparam Nodes Number of nodes per element.
+ * @tparam Mode FLAT uses the geometric normal; ANGLE_AVG_BLENDED interpolates
+ *              nodal normals. BLENDED uses nodal normals for TRI3 and the
+ *              surface Jacobian for all other elements.
+ * @tparam Surface Selects per-face RGB values or per-node UV pairs in leaf.face_color.
+ * @param[in,out] hit Supplies the interpolation coordinates and geometric normal.
+ *                    Receives the face colour and unnormalised shading normal.
+ * @param[in] leaf BLAS leaf containing the intersected element's packed nodal data.
+ * @param[in] texture Texture to sample for textured surfaces; unused for solid colours.
+ * @param[in] element_idx Zero-based element index within the leaf.
  */
-template <ShadingType Mode, SurfaceType Surface>
-void overwrite_intersection_quad8(HitRecord& intersection_record,
-    const BLAS_Node& Node,
-    const Texture& texture,
-    Eigen::Index min_row_idx) 
+template<ElementNodeCount Nodes, ShadingType Mode, SurfaceType Surface>
+void overwrite_intersection(HitRecord& hit, const BLAS_Node& leaf,
+    const Texture& texture, Eigen::Index element_idx)
 {
-    // Interpolation coordinates from the ray-quad intersection; xi, eta in [-1, 1]
-    const double xi = intersection_record.elem_interp_coords(0);
-    const double eta = intersection_record.elem_interp_coords(1); 
-     // Shape functions (weights) for QUAD8
-    std::array<double, ElementNodeCount::QUAD8> shape_weights = shapefuncs::compute_shape_quad8(xi, eta);
-    
-    // Get node normals if the shading type calls for them
-    std::array<double, ElementNodeCount::QUAD8 * NODE_COORDINATES> node_normals;
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        get_face_data_array(min_row_idx, Node.node_normals, ElementNodeCount::QUAD8, &node_normals[0]);  // node_normals are shaped (nodes_per_element, 3)
-    }
-    EiArray3d shading_normal(0.0, 0.0, 0.0);
+    constexpr bool use_nodal_normals = Mode == ShadingType::ANGLE_AVG_BLENDED ||
+        (Mode == ShadingType::BLENDED && Nodes == TRI3);
+    const auto& coords = hit.elem_interp_coords;
 
-    // Write texture or color depending on the surface type
-    if constexpr (Surface == SurfaceType::TEXTURE){
-         // Find (u,v) coordinates for each node of the intersected element
-        std::array<double, ElementNodeCount::QUAD8 * UV_COORDINATES> element_uvs; // Flat array so we can pass a pointer to get_face_uvs. Texture (u,v) for each node of the intersected mesh element
-        get_face_uvs(min_row_idx, Node.face_color, ElementNodeCount::QUAD8, &element_uvs[0]); // element_uvs are shaped (nodes_per_element, 2) - one (u,v) pair for every element node
-        EiArray2d uvs(0.0, 0.0);
-        // Interpolate final (u,v) coordinates of this face
-        for (int i = 0; i < ElementNodeCount::QUAD8; ++i) {
-            EiArray2d node_uv;
-            node_uv << element_uvs[UV_COORDINATES * i], element_uvs[UV_COORDINATES * i + 1];
-            uvs += shape_weights[i] * node_uv;
-            // The compiler evaluates this at compile-time and removes the check
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weights[i] * node_normal;
+    if constexpr (Surface == SurfaceType::SOLID_COLOR) {
+        hit.face_color = Eigen::Map<const EiVector3d>(
+            leaf.face_color.data() + element_idx * EiVector3d::SizeAtCompileTime);
+    }
+
+    if constexpr (Surface == SurfaceType::TEXTURE || use_nodal_normals) {
+        const auto weights = [&] {
+            if constexpr (Nodes == TRI3) {
+                return coords;
+            } else {
+                return shapefuncs::compute_shape<Nodes>(coords.x(), coords.y());
             }
+        }();
+        const Eigen::Index first_node = element_idx * Nodes;
+
+        if constexpr (use_nodal_normals) {
+            using Normals = Eigen::Matrix<double, Nodes, NODE_COORDINATES, Eigen::RowMajor>;
+            const Eigen::Map<const Normals> normals(
+                leaf.node_normals.data() + first_node * NODE_COORDINATES);
+            hit.normal_shading = weights * normals;
         }
-        // These uvs can be sent to sample the texture and the output returned to return_ray_color, regardless  of the element type down the line
-        intersection_record.face_color = texsampler::sample_texture(texture, uvs);
-    }
-    else if constexpr (Surface == SurfaceType::SOLID_COLOR){
-        const EiVector3d color_data = get_face_color(min_row_idx, Node.face_color); 
-        EiVector3d interpolated_color(0.0, 0.0, 0.0);
-        // Interpolate face colour using shape functions
-        for (int i = 0; i < ElementNodeCount::QUAD8; ++i) {
-            interpolated_color += shape_weights[i] * color_data;
-            // The compiler evaluates this at compile-time and removes the check
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weights[i] * node_normal;
-            }
-        }
-        intersection_record.face_color = interpolated_color;
-    }
-    // Save shading normal depending on the chosen type
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        intersection_record.normal_shading = shading_normal; // Save the shading normal from angle-averaged node normals found in the for loop above
-
-    } else if constexpr (Mode == ShadingType::BLENDED) {
-        // Blended for anything that is not TRI3 = shading normal is from Jacobians
-        std::array<EiVector3d, ElementNodeCount::QUAD8> node_coords;
-        get_face_data_vector(min_row_idx, Node.node_coords, ElementNodeCount::QUAD8, &node_coords[0]);
-        Eigen::Matrix<double, 3, 2> jacobian = shapefuncs::get_face_Jacobian_quad8(xi, eta, node_coords);
-        intersection_record.normal_shading = (jacobian.col(0).cross(jacobian.col(1))).transpose();
-
-    } else if constexpr (Mode == ShadingType::FLAT) {
-        // Use geometric normal as the shading normal
-        intersection_record.normal_shading = intersection_record.normal_surface;
-    }
-}
-
-// ================================================================================
-//Overwrite intersection output - QUAD9
-// ================================================================================
-
-/**
- * @brief Writes QUAD9 intersection data into a hit record.
- *
- * Maps the stored (u,v) interpolation coordinates from [0,1] to the FEM
- * parametric domain [-1,1], evaluates QUAD8 shape functions, and then:
- *  - interpolates UVs or solid colors based on surface type,
- *  - computes shading normals using either nodal normals or Jacobians
- *    depending on the shading mode.
- *
- * @tparam Surface (SurfaceType) Surface representation (texture or solid color)
- * @tparam Mode (ShadingType) Shading mode (flat, blended, angle-averaged blended)
- *
- * @param[in,out] intersection_record (HitRecord&) Hit record to update.
- * @param[in] Node (const BLAS_Node&) BLAS node containing nodal data for the element.
- * @param[in] texture (const Texture&) Texture descriptor, used if Surface=TEXTURE.
- * @param[in] min_row_idx (Eigen::Index) Index of the element within the BLAS node.
- */
-template <ShadingType Mode, SurfaceType Surface>
-void overwrite_intersection_quad9(HitRecord& intersection_record,
-    const BLAS_Node& Node,
-    const Texture& texture,
-    Eigen::Index min_row_idx) 
-{
-    // Interpolation coordinates from the ray-quad intersection; xi, eta in [-1, 1]
-    const double xi = intersection_record.elem_interp_coords(0);
-    const double eta = intersection_record.elem_interp_coords(1); 
-     // Shape functions (weights) for QUAD9
-    std::array<double, ElementNodeCount::QUAD9> shape_weights = shapefuncs::compute_shape_quad9(xi, eta);
-    
-    // Get node normals if the shading type calls for them
-    std::array<double, ElementNodeCount::QUAD9 * NODE_COORDINATES> node_normals;
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        get_face_data_array(min_row_idx, Node.node_normals, ElementNodeCount::QUAD9, &node_normals[0]);  // node_normals are shaped (nodes_per_element, 3)
-    }
-    EiArray3d shading_normal(0.0, 0.0, 0.0);
-
-    // Write texture or color depending on the surface type
-    if constexpr (Surface == SurfaceType::TEXTURE){
-         // Find (u,v) coordinates for each node of the intersected element
-        std::array<double, ElementNodeCount::QUAD9 * UV_COORDINATES> element_uvs; // Flat array so we can pass a pointer to get_face_uvs. Texture (u,v) for each node of the intersected mesh element
-        get_face_uvs(min_row_idx, Node.face_color, ElementNodeCount::QUAD9, &element_uvs[0]); // element_uvs are shaped (nodes_per_element, 2) - one (u,v) pair for every element node
-        EiArray2d uvs(0.0, 0.0);
-        // Interpolate final (u,v) coordinates of this face
-        for (int i = 0; i < ElementNodeCount::QUAD9; ++i) {
-            EiArray2d node_uv;
-            node_uv << element_uvs[UV_COORDINATES * i], element_uvs[UV_COORDINATES * i + 1];
-            uvs += shape_weights[i] * node_uv;
-            // The compiler evaluates this at compile-time and removes the check
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weights[i] * node_normal;
-            }
-        }
-        // These uvs can be sent to sample the texture and the output returned to return_ray_color, regardless  of the element type down the line
-        intersection_record.face_color = texsampler::sample_texture(texture, uvs);
-    }
-    else if constexpr (Surface == SurfaceType::SOLID_COLOR){
-        const EiVector3d color_data = get_face_color(min_row_idx, Node.face_color); 
-        EiVector3d interpolated_color(0.0, 0.0, 0.0);
-        // Interpolate face colour using shape functions
-        for (int i = 0; i < ElementNodeCount::QUAD9; ++i) {
-            interpolated_color += shape_weights[i] * color_data;
-            // The compiler evaluates this at compile-time and removes the check
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weights[i] * node_normal;
-            }
-        }
-        intersection_record.face_color = interpolated_color;
-    }
-
-    // Save shading normal depending on the chosen type
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        intersection_record.normal_shading = shading_normal; // Save the shading normal from angle-averaged node normals found in the for loop above
-
-    } else if constexpr (Mode == ShadingType::BLENDED) {
-        // Blended for anything that is not TRI3 = shading normal is from Jacobians
-        std::array<EiVector3d, ElementNodeCount::QUAD9> node_coords;
-        get_face_data_vector(min_row_idx, Node.node_coords, ElementNodeCount::QUAD9, &node_coords[0]);
-        Eigen::Matrix<double, 3, 2> jacobian = shapefuncs::get_face_Jacobian_quad9(xi, eta, node_coords);
-        intersection_record.normal_shading = (jacobian.col(0).cross(jacobian.col(1))).transpose();
-
-    } else if constexpr (Mode == ShadingType::FLAT) {
-        // Use geometric normal as the shading normal
-        intersection_record.normal_shading = intersection_record.normal_surface;
-    }
-}
-
-// ================================================================================
-// Overwrite intersection output - TRI3
-// ================================================================================
-
-/**
- * @brief Writes TRI3 intersection data into a hit record.
- *
- * Uses barycentric coordinates stored in the hit record to:
- *  - interpolate UVs for textured surfaces, or
- *  - interpolate solid colors for per-face fields,
- *  - compute shading normals using either nodal normals (blended modes)
- *    or geometric normals (flat shading).
- *
- * @tparam Surface (SurfaceType) Surface representation (texture or solid color)
- * @tparam Mode (ShadingType) Shading mode (flat, blended, angle-averaged blended)
- *
- * @param[in,out] intersection_record (HitRecord&) Hit record to update
- * @param[in] Node (const BLAS_Node&) BLAS node containing nodal data for the element
- * @param[in] texture (const Texture&) Texture descriptor, used if Surface=TEXTURE
- * @param[in] min_row_idx (Eigen::Index) Index of the element within the BLAS node
- */
-template <ShadingType Mode, SurfaceType Surface>
-void overwrite_intersection_tri3(HitRecord& intersection_record,
-    const BLAS_Node& Node,
-    const Texture& texture,
-    Eigen::Index min_row_idx) 
-{
-    if constexpr (Surface == SurfaceType::TEXTURE){
-        std::array<double, ElementNodeCount::TRI3 * UV_COORDINATES> element_uvs; // Shape (faces, 2) but flat. Texture (u,v) for each node of mesh element
-        get_face_uvs(min_row_idx, Node.face_color, ElementNodeCount::TRI3, &element_uvs[0]); // element_uvs are shaped (nodes_per_element, 2) - one (u,v) pair for every element node
-        EiArray2d uv0, uv1, uv2;
-        uv0 << element_uvs[0], element_uvs[1]; // (u,v) for node 0
-        uv1 << element_uvs[2], element_uvs[3]; // (u,v) for node 1
-        uv2 << element_uvs[4], element_uvs[5]; // (u,v) for node 2 
-        // Original arrangement that works if barycentric coordinates are stored as (w, u, v) - otherwise there is a mismatch and it does not render correctly
-        EiArray2d uvs = intersection_record.elem_interp_coords(0) * uv0 + intersection_record.elem_interp_coords(1) * uv1 + intersection_record.elem_interp_coords(2) * uv2;
-        // Barycentric interpolation that actually works if we want to store barycentric coordinates as (u, v, w)
-        //EiArray2d uvs = intersection_record.elem_interp_coords(2) * uv0 + intersection_record.elem_interp_coords(0) * uv1 + intersection_record.elem_interp_coords(1) * uv2;  // Final (u,v)
-        intersection_record.face_color = texsampler::sample_texture(texture, uvs);
-    }
-    else if constexpr (Surface == SurfaceType::SOLID_COLOR){
-        const EiVector3d color_data = get_face_color(min_row_idx, Node.face_color); 
-        // Barycentric interpolation
-        intersection_record.face_color = intersection_record.elem_interp_coords(0) * color_data + intersection_record.elem_interp_coords(1) * color_data + intersection_record.elem_interp_coords(2) * color_data;
-    }
-
-    // Save shading normal depending on the chosen type
-    // For TRI3 we do not have Jacobians, so blended = angle averaged blended shading based on node normals
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED || Mode == ShadingType::BLENDED){
-         std::array<double, ElementNodeCount::TRI3 * NODE_COORDINATES> node_normals; // Shape (faces, 2) but flat. Texture (u,v) for each node of mesh element
-        get_face_data_array(min_row_idx, Node.node_normals, ElementNodeCount::TRI3, &node_normals[0]); // element_uvs are shaped (nodes_per_element, 2) - one (u,v) pair for every element node
-        EiArray3d normal_0, normal_1, normal_2;
-        normal_0 << node_normals[0], node_normals[1], node_normals[2];
-        normal_1 << node_normals[3], node_normals[4], node_normals[5];
-        normal_2 << node_normals[6], node_normals[7], node_normals[8];
-        // Original that should work if we store barycentric coordinates as (w, u, v)
-        EiVector3d shading_normal = intersection_record.elem_interp_coords(0) * normal_0 + intersection_record.elem_interp_coords(1) * normal_1 + intersection_record.elem_interp_coords(2) * normal_2;
-        intersection_record.normal_shading = shading_normal;
-    }
-    else if constexpr (Mode == ShadingType::FLAT){ // Geometric/flat shading
-        intersection_record.normal_shading = intersection_record.normal_surface;
-    }
-}
-
-// ================================================================================
-// Overwrite intersection output - TRI6
-// ================================================================================
-
-/**
- * @brief Writes TRI6 intersection data into a hit record.
- *
- * Uses quadratic shape functions for TRI6 to:
- *  - interpolate per-node UVs or solid colors,
- *  - compute shading normals either from nodal normals (angle-averaged)
- *    or from the Jacobian (blended), or use geometric normals (flat).
- *
- * @tparam Surface (SurfaceType) Surface representation (texture or solid color)
- * @tparam Mode (ShadingType) Shading mode (flat, blended, angle-averaged blended)
- *
- * @param[in,out] intersection_record (HitRecord&) Hit record to update
- * @param[in] Node (const BLAS_Node&) BLAS node containing nodal data for the element
- * @param[in] texture (const Texture&) Texture descriptor, used if Surface=TEXTURE
- * @param[in] min_row_idx (Eigen::Index) Index of the element within the BLAS node
- */
-template <ShadingType Mode, SurfaceType Surface>
-void overwrite_intersection_tri6(HitRecord& intersection_record,
-    const BLAS_Node& Node,
-    const Texture& texture,
-    Eigen::Index min_row_idx){
-
-    // Get solid surface color
-    EiVector3d color_data = get_face_color(min_row_idx, Node.face_color); 
-
-     // Get barycentric coordinates (g, h)
-    const double g = intersection_record.elem_interp_coords(0);
-    const double h = intersection_record.elem_interp_coords(1);
-    const double ray = intersection_record.elem_interp_coords(2);
-    // Compute quadratic shape functions
-    std::array<double, ElementNodeCount::TRI6> N = shapefuncs::compute_shape_tri6(g, h); // size = 6
-
-    // Get node normals if the shading type calls for them
-    std::array<double, ElementNodeCount::TRI6 * NODE_COORDINATES> node_normals; // Shape (faces, 3) but flat
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED){
-        get_face_data_array(min_row_idx, Node.node_normals, ElementNodeCount::TRI6, &node_normals[0]); // element_uvs are shaped (nodes_per_element, 3)    
-    }
-    EiArray3d shading_normal(0.0, 0.0, 0.0);
-    
-    if constexpr (Surface == SurfaceType::TEXTURE){
-        std::array<double, ElementNodeCount::TRI6 * UV_COORDINATES> element_uvs;
-        get_face_uvs(min_row_idx, Node.face_color, ElementNodeCount::TRI6, &element_uvs[0]);
-
-        // Extract UVs for each node
-        EiArray2d uv0, uv1, uv2, uv3, uv4, uv5;
-
-        uv0 << element_uvs[0],  element_uvs[1];
-        uv1 << element_uvs[2],  element_uvs[3];
-        uv2 << element_uvs[4],  element_uvs[5];
-        uv3 << element_uvs[6],  element_uvs[7];
-        uv4 << element_uvs[8],  element_uvs[9];
-        uv5 << element_uvs[10], element_uvs[11];
-
-        uv3 = 0.5 * (uv0 + uv1); // edge 0-1
-        uv4 = 0.5 * (uv1 + uv2); // edge 1-2
-        uv5 = 0.5 * (uv2 + uv0); // edge 2-0
-        // Interpolate UVs using shape functions
-        EiArray2d uvs =
-          N[0] * uv0
-        + N[1] * uv1
-        + N[2] * uv2
-        + N[3] * uv3
-        + N[4] * uv4
-        + N[5] * uv5;
-         // uvs = g*uv0 + h*uv1 + ray*uv2;
-
-        // uvs = intersection_record.elem_interp_coords(2) * uv0 + intersection_record.elem_interp_coords(0) * uv1 + intersection_record.elem_interp_coords(1) * uv2;
-        intersection_record.face_color = texsampler::sample_texture(texture, uvs);
-        if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED){
-            for(int i = 0; i < ElementNodeCount::TRI6; i++){
-            double shape_weight = N[i];
-            EiArray3d node_normal;
-            node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-            shading_normal += shape_weight * node_normal;
-        }
+        if constexpr (Surface == SurfaceType::TEXTURE) {
+            using UVs = Eigen::Matrix<double, Nodes, UV_COORDINATES, Eigen::RowMajor>;
+            const Eigen::Map<const UVs> uvs(
+                leaf.face_color.data() + first_node * UV_COORDINATES);
+            hit.face_color = texsampler::sample_texture(texture, (weights * uvs).array());
         }
     }
-    else if (Surface == SurfaceType::SOLID_COLOR){
-        EiVector3d interpolated_color(0.0, 0.0, 0.0);
-        for(int i = 0; i < ElementNodeCount::TRI6; i++){
-            double shape_weight = N[i];
-            interpolated_color += shape_weight * color_data;
-            if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED){
-                EiArray3d node_normal;
-                node_normal << node_normals[i * NODE_COORDINATES], node_normals[i * NODE_COORDINATES + 1], node_normals[i * NODE_COORDINATES + 2];
-                shading_normal += shape_weight * node_normal;
-            }
-        }
-    intersection_record.face_color = interpolated_color;
-    }
 
-    // Save shading normal depending on the chosen type
-    if constexpr (Mode == ShadingType::ANGLE_AVG_BLENDED) {
-        intersection_record.normal_shading = shading_normal.matrix(); // Save the shading normal from angle-averaged node normals found in the for loop above
-
-    } else if constexpr (Mode == ShadingType::BLENDED) {
-        // Blended for anything that is not TRI3 = shading normal is from Jacobians
-        std::array<EiVector3d, ElementNodeCount::TRI6> node_coords;
-        get_face_data_vector(min_row_idx, Node.node_coords, ElementNodeCount::TRI6, &node_coords[0]);
-        Eigen::Matrix<double, 3, 2> jacobian = shapefuncs::get_face_Jacobian_tri6(g, h, node_coords);
-        intersection_record.normal_shading = (jacobian.col(0).cross(jacobian.col(1))).transpose();
-
-    } else if constexpr (Mode == ShadingType::FLAT) {
-        // Use geometric normal as the shading normal
-        intersection_record.normal_shading = intersection_record.normal_surface;
+    if constexpr (Mode == ShadingType::FLAT) {
+        hit.normal_shading = hit.normal_surface;
+    } else if constexpr (!use_nodal_normals) {
+        const auto nodes = load_element_nodes<Nodes>(leaf.node_coords, element_idx);
+        const auto jacobian = shapefuncs::get_face_jacobian(coords.x(), coords.y(), nodes);
+        hit.normal_shading = jacobian.col(0).cross(jacobian.col(1)).transpose();
     }
 }
 

@@ -135,21 +135,107 @@ def test_feebee_renders_validated_scene_to_memory() -> None:
     assert result.output_paths == ()
 
 
+def render_centre_pixel(
+    meshes: list[render.Mesh3D],
+    *,
+    x: float = 0.0,
+    shading: render.EFeebeeShading = render.EFeebeeShading.FLAT,
+) -> float:
+    """Sample a known point with a pixel small enough to suppress subpixel jitter."""
+    camera = render.Camera(
+        pixels_num=np.ones(2, dtype=int),
+        pixels_size=np.full(2, 1e-8),
+        pos_world=np.array((x, 0.0, 2.0)),
+        rot_world=Rotation.identity(),
+        roi_cent_world=np.array((x, 0.0, 0.0)),
+        focal_length=1.0,
+    )
+    config = render.FeebeeConfig(
+        shading=shading,
+        background_colour=np.zeros(3),
+        texture_sampler=render.EFeebeeTextureSampler.CATMULL_ROM,
+    )
+    scene = render.Scene3D(meshes, [camera])
+    images = render.Feebee(config, omp_thread_count=1).render(scene).images
+    assert images is not None
+    return images.item()
+
+
 def test_feebee_renders_quadratic_textured_mesh() -> None:
-    """Convert nodal UVs and floating-point texture values for a TRI6 mesh."""
+    """TRI6 uses the supplied midside UVs, not averages of the corners."""
     material = render.FeebeeMaterial(render.EFeebeeMaterialType.UNLIT)
-    corners = np.array(((-1.0, -1.0, 0.0), (1.0, -1.0, 0.0), (0.0, 1.0, 0.0)))
+    corners = np.array(((-1.0, -1.0, 0.0), (3.0, -1.0, 0.0), (-1.0, 3.0, 0.0)))
     mids = (corners + corners[[1, 2, 0]]) * 0.5
     coords = np.concatenate((corners, mids))
-    uvs = (coords[:, :2] + 1.0) * 0.5
-    shader = render.FeebeeTextureShader(uvs, np.full((4, 4), 0.25), material)
+    uvs = (coords[:, :2] + 1.0) * 0.25
+    # At the origin the first midside weight is 4 * 0.5 * 0.25 = 0.5.
+    # Moving that UV by (0.375, 0.125) moves the sample from (4, 4)/16
+    # to (7, 5)/16, the centre of texel (column 3, row 2) in an 8x8 texture.
+    uvs[3] += (0.375, 0.125)
+    texture = np.zeros((8, 8))
+    texture[2, 3] = 0.75
+    shader = render.FeebeeTextureShader(uvs, texture, material)
     mesh = render.Mesh3D(render.EElemType.TRI6, coords, np.arange(6)[None, :], shader)
-    scene = render.Scene3D([mesh], [make_camera()])
 
-    result = render.Feebee(omp_thread_count=1).render(scene)
+    assert render_centre_pixel([mesh]) == pytest.approx(0.75, abs=1e-10)
 
-    assert result.images is not None
-    assert result.images[0, 0, 8, 8, 0] == pytest.approx(0.25)
+
+@pytest.mark.parametrize(
+    ("element_type", "node_indices"),
+    [
+        (render.EElemType.TRI3, [0, 1, 3]),
+        (render.EElemType.TRI6, [0, 1, 3, 4, 8, 7]),
+        (render.EElemType.QUAD4, [0, 1, 2, 3]),
+        (render.EElemType.QUAD8, list(range(8))),
+        (render.EElemType.QUAD9, list(range(9))),
+    ],
+)
+def test_feebee_interpolates_uvs_on_second_face(
+    element_type: render.EElemType, node_indices: list[int]
+) -> None:
+    """The nearer face uses its own nodal UVs even when packed after another face."""
+    corners = np.array(((-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)), dtype=float)
+    mids = (corners + np.roll(corners, -1, axis=0)) * 0.5
+    coords = np.vstack((corners, mids, np.zeros(3)))[node_indices]
+
+    # At x = -0.25 the near face samples (3/8, 5/8), the centre of texel (1, 2).
+    u = (coords[:, 0] + 1.0) * 0.5
+    near_uvs = np.column_stack((u, 1.0 - u))
+    uvs = np.vstack((np.zeros_like(near_uvs), near_uvs))
+    texture = np.zeros((4, 4))
+    texture[2, 1] = 0.625
+    material = render.FeebeeMaterial(render.EFeebeeMaterialType.UNLIT)
+    shader = render.FeebeeTextureShader(uvs, texture, material)
+    vertices = np.vstack((coords - (0, 0, 1), coords))
+    connectivity = np.arange(len(vertices)).reshape(2, -1)
+    mesh = render.Mesh3D(element_type, vertices, connectivity, shader)
+
+    assert render_centre_pixel([mesh], x=-0.25) == pytest.approx(0.625, abs=1e-10)
+
+
+def test_feebee_interpolates_tri3_normals() -> None:
+    """A folded mirror reflects the target only when using the nodal normals."""
+    # The faces meet at x=0 with normals (0, 0, 1) and (0.8, 0, 0.6).
+    # Halfway to the shared edge, the interpolated normal reflects a vertical
+    # ray along (1, 0, 2), reaching (0, 0, 1) from (-0.5, 0, 0).
+    specular = render.FeebeeMaterial(render.EFeebeeMaterialType.SPECULAR)
+    reflectance = np.array([[(0.0, 0.0, 0.0), (0.5, 0.5, 0.5)]])
+    mirror = render.Mesh3D(
+        render.EElemType.TRI3,
+        np.array(((0, -1, 0), (0, 1, 0), (0.6, 0, -0.8), (-1, 0, 0))),
+        np.array(((1, 0, 2), (0, 1, 3))),
+        render.FeebeeColourShader(reflectance, specular),
+    )
+    unlit = render.FeebeeMaterial(render.EFeebeeMaterialType.UNLIT)
+    target = make_mesh(render.FeebeeColourShader(np.ones((1, 1, 3)), unlit))
+    target.coords = target.coords * 0.1 + (0, 0, 1)
+    meshes = [mirror, target]
+
+    assert render_centre_pixel(meshes, x=-0.5) == 0.0
+    blended = (render.EFeebeeShading.BLENDED, render.EFeebeeShading.ANGLE_AVERAGED)
+    for shading in blended:
+        intensity = render_centre_pixel(meshes, x=-0.5, shading=shading)
+        assert intensity == pytest.approx(0.5, abs=1e-12)
 
 
 def test_feebee_renders_colour_animation_without_geometry_motion() -> None:

@@ -8,11 +8,10 @@
 #define RTSHAPEFUNCS_H
 
 // STD header files
-#include <iostream>
-#include <limits>
 #include <array>
 
 // ray tracer header files
+#include "rteigentypes.h"
 #include "rtelemconstants.h"
 
 namespace shapefuncs{
@@ -21,24 +20,32 @@ namespace shapefuncs{
     // Shape functions
     // ================================================================================
 
+    /// One shape-function weight per node, in element connectivity order.
+    template<ElementNodeCount Nodes>
+    using ShapeWeights = Eigen::RowVector<double, Nodes>;
+
     /**
-     * @brief Evaluates the shape functions for QUAD4 at a given point given its interpolation coordinates from the ray intersection.
-     * 
-     * Returns the shape weights for the bilinear interpolation based on the passed xi,eta values.
+     * @brief Evaluates the nodal interpolation weights at a point on the reference element.
+     *
+     * @tparam Nodes Element type (QUAD4, QUAD8, QUAD9 or TRI6). TRI3 intersections
+     *               already supply the three barycentric weights directly.
+     * @param[in] xi First parent coordinate.
+     * @param[in] eta Second parent coordinate.
+     * @return A row vector of weights for interpolating nodal data.
+     */
+    template<ElementNodeCount Nodes>
+    ShapeWeights<Nodes> compute_shape(double xi, double eta) = delete;
+
+    /**
+     * @brief Evaluates the bilinear QUAD4 shape functions.
+     *
      * @param[in] xi First parent coordinate in [-1, 1].
      * @param[in] eta Second parent coordinate in [-1, 1].
-     * 
-     * @return (std::array<double, ElementNodeCount::QUAD4) Array with the shape weight coefficients for all 4 nodes of QUAD4.
+     * @return Four corner weights, starting at (-1, -1) and proceeding anticlockwise.
      */
-    inline std::array<double, ElementNodeCount::QUAD4> compute_shape_quad4(const double xi, const double eta){
-        // Weights for bilinear interpolation
-        std::array<double, ElementNodeCount::QUAD4> N;
-        // If u, v in [0,1], which they should be
-        // N[0] = (1.0 - xi) * (1.0 - eta);
-        // N[1] = xi * (1.0 - eta);
-        // N[2] = xi * eta;
-        // N[3] = (1.0 - xi) * eta;
-        // If xi, eta in [-1,1]
+    template<>
+    inline ShapeWeights<QUAD4> compute_shape<QUAD4>(double xi, double eta) {
+        ShapeWeights<QUAD4> N;
         N[0] = 0.25 * (1.0 - xi) * (1.0 - eta);
         N[1] = 0.25 * (1.0 + xi) * (1.0 - eta);
         N[2] = 0.25 * (1.0 + xi) * (1.0 + eta);
@@ -47,22 +54,20 @@ namespace shapefuncs{
     }
 
     /**
-     * @brief Evaluates the shape functions for QUAD8 at a given point given its interpolation coordinates from the ray intersection.
-     * 
-     * Returns the shape weights for the bilinear interpolation based on the passed xi, eta values.
-     * 
-     * @param[in] xi (const double) First interpolation coordinate. Note xi is in the [-1, 1] range.
-     * @param[in] eta (const double) Second interolation coordinate; also in the [-1,1] range.
-     * 
-     * @return (std::array<double, ElementNodeCount::QUAD8) Array with the shape weight coefficients for all 8 nodes of QUAD8.
+     * @brief Evaluates the serendipity QUAD8 shape functions.
+     *
+     * @param[in] xi First parent coordinate in [-1, 1].
+     * @param[in] eta Second parent coordinate in [-1, 1].
+     * @return Four corner weights followed by the bottom, right, top and left midside weights.
      */
-    inline std::array<double, ElementNodeCount::QUAD8> compute_shape_quad8(const double xi, const double eta){
+    template<>
+    inline ShapeWeights<QUAD8> compute_shape<QUAD8>(double xi, double eta) {
         // Pre-compute squares
         const double xi2 = xi * xi;
         const double eta2 = eta * eta;
         
         // Shape functions (weights) for QUAD8
-        std::array<double, ElementNodeCount::QUAD8> N;
+        ShapeWeights<QUAD8> N;
         // Corners
         N[0] = -0.25 * (1.0 - xi) * (1.0 - eta) * (1.0 + xi + eta); // Bottom left
         N[1] = -0.25 * (1.0 + xi) * (1.0 - eta) * (1.0 - xi + eta); // Bottom right
@@ -77,22 +82,20 @@ namespace shapefuncs{
     }
 
     /**
-     * @brief Evaluates the shape functions for QUAD9 at a given point given its interpolation coordinates from the ray intersection.
-     * 
-     * Returns the shape weights for the bilinear interpolation based on the passed xi, eta values.
-     * 
-     * @param[in] xi (const double) First interpolation coordinate. Note xi is in the [-1, 1] range.
-     * @param[in] eta (const double) Second interolation coordinate; also in the [-1,1] range.
-     * 
-     * @return (std::array<double, ElementNodeCount::QUAD8) Array with the shape weight coefficients for all 9 nodes of QUAD9.
+     * @brief Evaluates the biquadratic QUAD9 shape functions.
+     *
+     * @param[in] xi First parent coordinate in [-1, 1].
+     * @param[in] eta Second parent coordinate in [-1, 1].
+     * @return Four corner weights, four midside weights in QUAD8 order and the centre weight.
      */
-    inline std::array<double, ElementNodeCount::QUAD9> compute_shape_quad9(const double xi, const double eta){
+    template<>
+    inline ShapeWeights<QUAD9> compute_shape<QUAD9>(double xi, double eta) {
         // Pre-compute squares
         const double xi2 = xi * xi;
         const double eta2 = eta * eta;
         
         // Shape functions (weights) for QUAD9
-        std::array<double, ElementNodeCount::QUAD9> N;
+        ShapeWeights<QUAD9> N;
         // Corners
         N[0] =  0.25 * xi * (xi - 1.0) * eta * (eta - 1.0); // Bottom left
         N[1] =  0.25 * xi * (xi + 1.0) * eta * (eta - 1.0); // Bottom right
@@ -109,19 +112,16 @@ namespace shapefuncs{
     }
 
     /**
-     * @brief Computes the shape functions for a TRI6 triangle at a given point in barycentric coordinates.
-     * 
-     * Returns the shape weights for the bilinear interpolation based on the passed g, h values.
-     * 
-     * @param[in] g (const double) First barycentric coordinate. Note g is in the [-1, 1] range.
-     * @param[in] h (const double) Second barycentric coordinate; also h the [-1,1] range.
-     * 
-     * @return (Eigen::VectorXd) Vector of shape function values, each entry corresponds to one of the 6 nodes of a TRI6 triangle
+     * @brief Evaluates the quadratic TRI6 shape functions.
+     *
+     * @param[in] g Barycentric coordinate of corner 1, in [0, 1].
+     * @param[in] h Barycentric coordinate of corner 2, in [0, 1 - g].
+     * @return Corner weights in (1 - g - h, g, h) order, then weights for edges 0-1, 1-2 and 2-0.
      */
-    static inline std::array<double, ElementNodeCount::TRI6> compute_shape_tri6(double g, double h)
-    {
+    template<>
+    inline ShapeWeights<TRI6> compute_shape<TRI6>(double g, double h) {
         const double r = 1.0 - g - h;
-        std::array<double, ElementNodeCount::TRI6> N;
+        ShapeWeights<TRI6> N;
 
         N[0] = r * (2.0 * r - 1.0);  // N1
         N[1] = g * (2.0 * g - 1.0);  // N2
@@ -137,19 +137,15 @@ namespace shapefuncs{
     // Jacobians (for intersections and shading normals)
     // ================================================================================
 
-     /**
-     * @brief Evaluates the Jacobian matrix for QUAD4.
-     * 
-     * Calculates the derivatives of the shape functions based on the interpolation coordinates from the ray-element intersection,
-     * then multiplies the derivatives by the corresponding nodal coordinates and sums those to find [dN/dxi, dN/deta].
-     * 
+    /**
+     * @brief Evaluates the surface Jacobian of a QUAD4 element.
+     *
      * @param[in] xi First parent coordinate in [-1, 1].
      * @param[in] eta Second parent coordinate in [-1, 1].
-     * @param[in] node_coords(std::array<EiVector3d, ElementNodeCount::QUAD4>) Array of 3D Eigen vectors (x,y,z) corresponding to coordinates of each node comprising a single quad.
-     * 
-     * @return (Eigen::Matrix<double, 3, 2>) Jacobian matrix storing derivatives of (x,y,z) coordinates corresponding to dN/dxi, dN/deta.
+     * @param[in] node_coords World-space node positions in element connectivity order.
+     * @return A 3 x 2 matrix whose columns are the surface tangents dX/dxi and dX/deta.
      */
-    static inline Eigen::Matrix<double, 3, 2> get_face_Jacobian_quad4(const double xi, const double eta,
+    inline Eigen::Matrix<double, 3, 2> get_face_jacobian(const double xi, const double eta,
         const std::array<EiVector3d, ElementNodeCount::QUAD4>& node_coords) {
         std::array<double, ElementNodeCount::QUAD4> dNdxi;
         dNdxi[0] = -0.25 * (1.0 - eta);
@@ -172,18 +168,14 @@ namespace shapefuncs{
     }
 
     /**
-     * @brief Evaluates the Jacobian matrix for QUAD8.
-     * 
-     * Calculates the derivatives of the shape functions based on the interpolation coordinates from the ray-element intersection,
-     * then multiplies the derivative by the corresponding nodal coordinates and sums those to find [dN/du, dN/dv].
-     * 
-     * @param[in] xi (const double) First interpolation coordinate. Note xi is in the [-1, 1] range.
-     * @param[in] eta (const double) Second interolation coordinate; also in the [-1,1] range.
-     * @param[in] node_coords(std::array<EiVector3d, ElementNodeCount::QUAD8>) Array of 3D Eigen vectors (x,y,z) corresponding to coordinates of each node comprising a single quad.
-     * 
-     * @return (Eigen::Matrix<double, 3, 2>) Jacobian matrix storing derivatives of (x,y,z) coordinates corresponding to dN/du, dN/dv.
+     * @brief Evaluates the surface Jacobian of a QUAD8 element.
+     *
+     * @param[in] xi First parent coordinate in [-1, 1].
+     * @param[in] eta Second parent coordinate in [-1, 1].
+     * @param[in] node_coords World-space node positions in element connectivity order.
+     * @return A 3 x 2 matrix whose columns are the surface tangents dX/dxi and dX/deta.
      */
-    static inline Eigen::Matrix<double, 3, 2> get_face_Jacobian_quad8(double xi, double eta, 
+    inline Eigen::Matrix<double, 3, 2> get_face_jacobian(double xi, double eta,
         const std::array<EiVector3d, ElementNodeCount::QUAD8>& node_coords) {
         
         std::array<double, ElementNodeCount::QUAD8> dNdxi;
@@ -222,18 +214,14 @@ namespace shapefuncs{
     }
 
     /**
-     * @brief Evaluates the Jacobian matrix for QUAD9.
-     * 
-     * Calculates the derivatives of the shape functions based on the interpolation coordinates from the ray-element intersection,
-     * then multiplies the derivative by the corresponding nodal coordinates and sums those to find [dN/du, dN/dv].
-     * 
-     * @param[in] xi (const double) First interpolation coordinate. Note xi is in the [-1, 1] range.
-     * @param[in] eta (const double) Second interolation coordinate; also in the [-1,1] range.
-     * @param[in] node_coords(std::array<EiVector3d, ElementNodeCount::QUAD9>) Array of 3D Eigen vectors (x,y,z) corresponding to coordinates of each node comprising a single quad.
-     * 
-     * @return (Eigen::Matrix<double, 3, 2>) Jacobian matrix storing derivatives of (x,y,z) coordinates corresponding to dN/du, dN/dv.
+     * @brief Evaluates the surface Jacobian of a QUAD9 element.
+     *
+     * @param[in] xi First parent coordinate in [-1, 1].
+     * @param[in] eta Second parent coordinate in [-1, 1].
+     * @param[in] node_coords World-space node positions in element connectivity order.
+     * @return A 3 x 2 matrix whose columns are the surface tangents dX/dxi and dX/deta.
      */
-    static inline Eigen::Matrix<double, 3, 2> get_face_Jacobian_quad9(double xi, double eta, 
+    inline Eigen::Matrix<double, 3, 2> get_face_jacobian(double xi, double eta,
         const std::array<EiVector3d, ElementNodeCount::QUAD9>& node_coords) {
         
         std::array<double, ElementNodeCount::QUAD9> dNdxi;
@@ -276,18 +264,14 @@ namespace shapefuncs{
     }
 
     /**
-     * @brief Computes the Jacobian matrix of a TRI6 triangle at a given point in barycentric coordinates.
-     * 
-     * Calculates the derivatives of the shape functions based on the interpolation coordinates from the ray-element intersection,
-     * then multiplies the derivative by the corresponding nodal coordinates and sums those to find [dN/du, dN/dv].
-     * 
-     * @param[in] g (const double) First barycentric coordinate. Note g is in the [-1, 1] range.
-     * @param[in] h (const double) Second barycentric coordinate; also h the [-1,1] range.
-     * @param[in] node_coords(std::array<EiVector3d, ElementNodeCount::TRI6>) Array of 3D Eigen vectors (x,y,z) corresponding to coordinates of each node comprising a single triangle.
-     * 
-     * @return (Eigen::Matrix<double, 3, 2>) Jacobian matrix storing derivatives of (x,y,z) coordinates corresponding to dN/du, dN/dv.
+     * @brief Evaluates the surface Jacobian of a TRI6 element.
+     *
+     * @param[in] g Barycentric coordinate of corner 1, in [0, 1].
+     * @param[in] h Barycentric coordinate of corner 2, in [0, 1 - g].
+     * @param[in] nodes World-space node positions in element connectivity order.
+     * @return A 3 x 2 matrix whose columns are the surface tangents dX/dg and dX/dh.
      */
-    static Eigen::Matrix<double, 3, 2> get_face_Jacobian_tri6(double g, double h, 
+    inline Eigen::Matrix<double, 3, 2> get_face_jacobian(double g, double h,
         const std::array<EiVector3d, ElementNodeCount::TRI6>& nodes) {
         double r = 1.0 - g - h;
         // Derivatives of N wrt g and h
